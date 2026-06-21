@@ -1,0 +1,51 @@
+---
+- name: Get RDS Collections grouped and export to CSV on Broker
+  hosts: "{{ connection_broker }}"
+  gather_facts: no
+
+  vars_prompt:
+    - name: connection_broker
+      prompt: "Enter RDS Connection Broker server"
+      private: no
+
+  vars:
+    output_file: "C:\\Temp\\rds_collections_grouped.csv"
+
+  tasks:
+
+    - name: Ensure C:\Temp directory exists
+      win_file:
+        path: C:\Temp
+        state: directory
+
+    - name: Get RDS collections and session hosts (grouped)
+      win_shell: |
+        Import-Module RemoteDesktop
+
+        $collections = Get-RDSessionCollection
+        $result = @()
+
+        foreach ($col in $collections) {
+          $hosts = Get-RDSessionHost -CollectionName $col.CollectionName |
+                   Select-Object -ExpandProperty SessionHost
+
+          $result += [PSCustomObject]@{
+            CollectionName = $col.CollectionName
+            SessionHosts   = ($hosts -join ";")
+          }
+        }
+
+        $result | Export-Csv -Path "{{ output_file }}" -NoTypeInformation -Force
+      args:
+        executable: powershell.exe
+
+    - name: Confirm CSV creation
+      win_stat:
+        path: "{{ output_file }}"
+      register: file_status
+
+    - name: Show result
+      debug:
+        msg: >
+          CSV successfully created at {{ output_file }}
+          Size: {{ file_status.stat.size | default('unknown') }} bytes

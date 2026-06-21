@@ -1,0 +1,186 @@
+---
+- name: TSRDS Controlled Reboot with Notifications + Email
+  hosts: "{{ target_hosts }}"
+  gather_facts: no
+  serial: 2
+
+  vars_prompt:
+    - name: target_hosts
+      prompt: "Enter target TSRDS servers (comma-separated or group)"
+      private: no
+
+  vars:
+    idle_limit_minutes: 30
+    smtp_server: "smtp.yourdomain.com"
+    smtp_port: 25
+    email_to: "virtualapps_operat@merck.com"
+    email_from: "ansible@yourdomain.com"
+    hostname: "{{ inventory_hostname }}"
+    log_path: "C:\\Temp\\RDS_Session_Log_{{ inventory_hostname }}.txt"
+
+  tasks:
+
+  # -------------------------------
+  # Function: Send Email
+  # -------------------------------
+  - name: Send START notification email
+    win_shell: |
+      Send-MailMessage `
+        -To "{{ email_to }}" `
+        -From "{{ email_from }}" `
+        -Subject "TSRDS Maintenance Started - {{ hostname }}" `
+        -Body "Maintenance started on {{ hostname }}" `
+        -SmtpServer "{{ smtp_server }}"
+
+  # -------------------------------
+  # Reachability Check
+  # -------------------------------
+  - name: Check connectivity
+    win_ping:
+
+  # -------------------------------
+  # User Notification
+  # -------------------------------
+  - name: Notify users (30 min)
+    win_shell: msg * "Server maintenance in 30 minutes. Save your work."
+    ignore_errors: yes
+
+  - pause:
+      minutes: 20
+
+  - name: Send 10-minute warning
+    win_shell: msg * "Server reboot in 10 minutes"
+    ignore_errors: yes
+
+  - pause:
+      minutes: 5
+
+  - name: Send 5-minute warning
+    win_shell: msg * "Server reboot in 5 minutes"
+    ignore_errors: yes
+
+  - pause:
+      minutes: 4
+
+  - name: Send 1-minute warning
+    win_shell: msg * "Server reboot in 1 minute!"
+    ignore_errors: yes
+
+  - pause:
+      minutes: 1
+
+  # -------------------------------
+  # Drain Mode
+  # -------------------------------
+  - name: Enable drain mode
+    win_shell: change logon /disable
+
+  - name: Email drain enabled
+    win_shell: |
+      Send-MailMessage `
+        -To "{{ email_to }}" `
+        -From "{{ email_from }}" `
+        -Subject "Drain Mode Enabled - {{ hostname }}" `
+        -Body "New logons disabled on {{ hostname }}" `
+        -SmtpServer "{{ smtp_server }}"
+
+  # -------------------------------
+  # Export Sessions
+  # -------------------------------
+  - name: Export session log
+    win_shell: |
+      query user > {{ log_path }}
+
+  - name: Email session log info
+    win_shell: |
+      Send-MailMessage `
+        -To "{{ email_to }}" `
+        -From "{{ email_from }}" `
+        -Subject "Session Log Exported - {{ hostname }}" `
+        -Body "Session log saved at {{ log_path }}" `
+        -SmtpServer "{{ smtp_server }}"
+
+  # -------------------------------
+  # Logoff Idle Sessions
+  # -------------------------------
+  - name: Logoff idle sessions
+    win_shell: |
+      $sessions = (query user) | Select-Object -Skip 1
+      foreach ($s in $sessions) {
+        $parts = $s -split '\s+'
+        $id = $parts[2]
+        $idle = $parts[4]
+
+        if ($idle -match "(\d+):(\d+)") {
+          $minutes = [int]$matches[1] * 60 + [int]$matches[2]
+        } elseif ($idle -match "(\d+)") {
+          $minutes = [int]$matches[1]
+        } else {
+          $minutes = 0
+        }
+
+        if ($minutes -ge {{ idle_limit_minutes }}) {
+          logoff $id
+        }
+      }
+
+  # -------------------------------
+  # Wait for Sessions
+  # -------------------------------
+  - name: Wait for users logoff
+    win_shell: |
+      (query user).Count
+    register: session_count
+    until: session_count.stdout | int <= 1
+    retries: 40
+    delay: 30
+
+  # -------------------------------
+  # Email before reboot
+  # -------------------------------
+  - name: Email reboot start
+    win_shell: |
+      Send-MailMessage `
+        -To "{{ email_to }}" `
+        -From "{{ email_from }}" `
+        -Subject "Reboot Initiated - {{ hostname }}" `
+        -Body "Server {{ hostname }} is rebooting now" `
+        -SmtpServer "{{ smtp_server }}"
+
+  # -------------------------------
+  # Reboot
+  # -------------------------------
+  - name: Reboot server
+    win_reboot:
+      reboot_timeout: 1800
+
+  # -------------------------------
+  # Services Check
+  # -------------------------------
+  - name: Ensure TermService running
+    win_service:
+      name: TermService
+      state: started
+
+  - name: Ensure Spooler running
+    win_service:
+      name: Spooler
+      state: started
+
+  # -------------------------------
+  # Enable Logons
+  # -------------------------------
+  - name: Enable logons
+    win_shell: change logon /enable
+
+  # -------------------------------
+  # Final Email
+  # -------------------------------
+  - name: Send completion email
+    win_shell: |
+      Send-MailMessage `
+        -To "{{ email_to }}" `
+        -From "{{ email_from }}" `
+        -Subject "TSRDS Maintenance Completed - {{ hostname }}" `
+        -Body "Server {{ hostname }} reboot completed and services verified." `
+        -SmtpServer "{{ smtp_server }}"
