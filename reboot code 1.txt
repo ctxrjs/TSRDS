@@ -1,0 +1,222 @@
+Planning to reboot a TSRDS session host server, want to schedule through Ansible. write me a playbook code.
+
+
+Server name:
+To get server name from user.
+
+
+Server reachability Status:
+to verify a windows server reachability and uptime, if the server is up and running
+
+To prevent users logon:
+to disable the new connection of TSRDS application users but able access by the admin through '/Admin' RDP command.
+
+Active sessions:
+to collect the current users session, if any users session is idle for more than 30 minutes then need to logoff their session.
+
+Wait:
+Wait till no active session on the server
+
+reboot:
+reboot the server
+
+Verify Services:
+once the server is up verify the TSRDS services and print spooler services are up and running , if not running then start the services.
+
+Allow new session:
+To allow new connections.
+
+
+
+
+---
+- name: TSRDS Session Host Controlled Reboot
+  hosts: "{{ target_host }}"
+  gather_facts: no
+  vars_prompt:
+    - name: target_host
+      prompt: "Enter the TSRDS server hostname"
+      private: no
+
+  vars:
+    idle_limit_minutes: 30
+
+  tasks:
+
+  # -------------------------------
+  # Check Server Reachability
+  # -------------------------------
+  - name: Check WinRM connectivity
+    win_ping:
+    register: ping_result
+
+  - name: Fail if server is unreachable
+    fail:
+      msg: "Server {{ target_host }} is not reachable"
+    when: ping_result.ping is not defined
+
+  - name: Get server uptime
+    win_shell: |
+      (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+    register: uptime
+
+  - name: Display uptime
+    debug:
+      msg: "Server uptime (Last Boot Time): {{ uptime.stdout }}"
+
+  # -------------------------------
+  # Disable New Logons (Drain Mode)
+  # -------------------------------
+  - name: Disable new user logons (Drain mode)
+    win_shell: |
+      change logon /disable
+
+  - name: Confirm drain mode
+    win_shell: |
+      change logon /query
+    register: drain_status
+
+  - debug:
+      var: drain_status.stdout
+
+  # -------------------------------
+  # Collect User Sessions
+  # -------------------------------
+  - name: Get all user sessions
+    win_shell: |
+      query user
+    register: session_list
+
+  - name: Show sessions
+    debug:
+      var: session_list.stdout_lines
+
+  # -------------------------------
+  # Logoff Idle Sessions (>30 mins)
+  # -------------------------------
+  - name: Logoff idle users > idle limit
+    win_shell: |
+      $sessions = (query user) | Select-Object -Skip 1
+      foreach ($s in $sessions) {
+        $parts = $s -split '\s+'
+        $id = $parts[2]
+        $idle = $parts[4]
+
+        if ($idle -match "(\d+):(\d+)") {
+          $minutes = [int]$matches[1] * 60 + [int]$matches[2]
+        } elseif ($idle -match "(\d+)") {
+          $minutes = [int]$matches[1]
+        } else {
+          $minutes = 0
+        }
+
+        if ($minutes -ge {{ idle_limit_minutes }}) {
+          logoff $id
+        }
+      }
+    ignore_errors: yes
+
+  # -------------------------------
+  # Wait until no active sessions
+  # -------------------------------
+  - name: Wait until no active sessions remain
+    win_shell: |
+      (query user).Count
+    register: session_count
+    until: session_count.stdout | int <= 1
+    retries: 30
+    delay: 60
+
+  # -------------------------------
+  # Reboot Server
+  # -------------------------------
+  - name: Reboot the server
+    win_reboot:
+      reboot_timeout: 1800
+
+  # -------------------------------
+  # Verify Services After Reboot
+  # -------------------------------
+  - name: Check Remote Desktop Services (TermService)
+    win_service:
+      name: TermService
+      state: started
+    register: rds_service
+
+  - name: Check Print Spooler Service
+    win_service:
+      name: Spooler
+      state: started
+    register: spooler_service
+
+  - name: Display service status
+    debug:
+      msg:
+        - "RDS Service State: {{ rds_service.state }}"
+        - "Print Spooler State: {{ spooler_service.state }}"
+
+  # -------------------------------
+  # Enable New Logons
+  # -------------------------------
+  - name: Enable new user logons
+    win_shell: |
+      change logon /enable
+
+  - name: Confirm logons are enabled
+    win_shell: |
+      change logon /query
+    register: logon_status
+
+  - debug:
+      var: logon_status.stdout
+
+
+
+
+
+
+
+
+
+✅ What this playbook does
+✔ Server validation
+
+Prompts for server name
+Verifies connectivity (win_ping)
+Checks uptime
+
+✔ Drain mode
+
+Disables user logons (change logon /disable)
+Admin RDP (/admin) still works ✅
+
+✔ Session handling
+
+Lists active sessions (query user)
+Logs off users idle > 30 minutes
+Waits until no sessions remain
+
+✔ Reboot
+
+Safe reboot using win_reboot
+
+✔ Post-reboot validation
+
+Ensures:
+
+Remote Desktop Services (TermService)
+Print Spooler
+
+
+
+✔ Restore service
+
+Re-enables logons (change logon /enable)
+
+
+✅ Prerequisites
+Make sure:
+
+WinRM is enabled on target servers
+Inventory file includes Windows hosts
+Required collections installed:
